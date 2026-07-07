@@ -25,7 +25,9 @@ There are no tests yet. Verifying changes means launching the app and exercising
 - `WriterApp` — the one root view. Owns the chapter list, current file path, and two `gpui_component::input::InputState` entities: a single-line title input and the multi-line body editor (`.multi_line(true).soft_wrap(true).searchable(true)` — `searchable` provides the built-in Ctrl+F search bar).
 - Window tree: `Root` (gpui-component's required top-level view) wraps `WriterApp`.
 - Dirty tracking: no flags — `is_dirty()` compares live input values against `saved_title`/`saved_body` snapshots; subscriptions to `InputEvent::Change` just call `cx.notify()`. Don't switch this to an event-set dirty flag: `set_value` emits `Change` asynchronously (during effect flush), so a flag gets corrupted on programmatic loads.
-- Actions: `SaveChapter` (Ctrl+S), `NewChapter` (Ctrl+N), bound globally in `main()`, handled via `.on_action` on the root div.
+- Actions (bound globally in `main()`, handled via `.on_action` on the root div): `SaveChapter` (Ctrl+S), `NewChapter` (Ctrl+N), `ToggleFocusMode` (Ctrl+Shift+F), `ToggleSidebar` (Ctrl+B, also `«`/`»` buttons), `FontSizeUp`/`FontSizeDown`/`FontSizeReset` (Ctrl+=/Ctrl+-/Ctrl+0).
+- Autosave: edits arm a 2.5s debounced timer (`schedule_autosave`, generation-counter invalidation); it skips blank chapters. Cross-chapter search filters the sidebar against `Chapter::search_text` (lowercased title+body, rebuilt on `rescan`).
+- Layout prefs (focus mode, sidebar collapsed, font size) and the last-opened chapter persist to `~/Documents/gpui_writer/.state.json` (`PersistedState`), written eagerly on every change.
 
 ## Data model
 
