@@ -5,10 +5,10 @@ use std::time::Duration;
 
 use gpui::{
     App, Bounds, Context, Entity, FontWeight, KeyBinding, SharedString, Window, WindowBounds,
-    WindowOptions, actions, div, prelude::*, px, size,
+    WindowOptions, actions, div, prelude::*, px, rgb, size,
 };
 use gpui_component::{
-    ActiveTheme as _, Root, Sizable as _, TitleBar, WindowExt as _,
+    ActiveTheme as _, Root, Sizable as _, Theme, ThemeMode, TitleBar, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -40,6 +40,7 @@ struct PersistedState {
     font_size: Option<f32>,
     focus_mode: Option<bool>,
     sidebar_collapsed: Option<bool>,
+    dark_mode: Option<bool>,
 }
 
 impl PersistedState {
@@ -74,6 +75,7 @@ struct WriterApp {
     save_error: Option<String>,
     focus_mode: bool,
     sidebar_collapsed: bool,
+    dark_mode: bool,
     font_size: f32,
     autosave_gen: usize,
 }
@@ -87,6 +89,9 @@ impl WriterApp {
             .join("gpui_writer");
         fs::create_dir_all(&dir).expect("failed to create story directory");
         let state = PersistedState::load(&dir);
+        if state.dark_mode.unwrap_or(false) {
+            apply_theme_mode(true, window, cx);
+        }
 
         let title_input = cx.new(|cx| InputState::new(window, cx).placeholder("Chapter title"));
         let editor = cx.new(|cx| {
@@ -127,6 +132,7 @@ impl WriterApp {
             save_error: None,
             focus_mode: state.focus_mode.unwrap_or(false),
             sidebar_collapsed: state.sidebar_collapsed.unwrap_or(false),
+            dark_mode: state.dark_mode.unwrap_or(false),
             font_size: state
                 .font_size
                 .unwrap_or(DEFAULT_FONT_SIZE)
@@ -174,6 +180,7 @@ impl WriterApp {
             font_size: Some(self.font_size),
             focus_mode: Some(self.focus_mode),
             sidebar_collapsed: Some(self.sidebar_collapsed),
+            dark_mode: Some(self.dark_mode),
         };
         if let Ok(json) = serde_json::to_string_pretty(&state) {
             let _ = fs::write(PersistedState::path(&self.dir), json);
@@ -370,6 +377,13 @@ impl WriterApp {
         cx.notify();
     }
 
+    fn toggle_dark_mode(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dark_mode = !self.dark_mode;
+        apply_theme_mode(self.dark_mode, window, cx);
+        self.persist_state();
+        cx.notify();
+    }
+
     fn set_font_size(&mut self, font_size: f32, cx: &mut Context<Self>) {
         self.font_size = font_size.clamp(10.0, 40.0);
         self.persist_state();
@@ -545,6 +559,15 @@ impl WriterApp {
                             })),
                     )
                     .child(
+                        Button::new("dark-mode")
+                            .label(if self.dark_mode { "☀" } else { "☾" })
+                            .ghost()
+                            .xsmall()
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.toggle_dark_mode(window, cx);
+                            })),
+                    )
+                    .child(
                         Button::new("focus-mode")
                             .label(if self.focus_mode {
                                 "Exit focus"
@@ -670,6 +693,34 @@ impl WriterApp {
                     )
                     .child(div().w_full().child(self.render_status_bar(cx))),
             )
+    }
+}
+
+/// Switch light/dark and soften the stock dark theme, which is pitch black:
+/// lift the main surfaces to a blue-tinted dark gray.
+fn apply_theme_mode(dark: bool, window: &mut Window, cx: &mut App) {
+    let mode = if dark {
+        ThemeMode::Dark
+    } else {
+        ThemeMode::Light
+    };
+    Theme::change(mode, Some(window), cx);
+    if dark {
+        let theme = Theme::global_mut(cx);
+        theme.background = rgb(0x1F2127).into();
+        theme.sidebar = rgb(0x191B20).into();
+        theme.sidebar_border = rgb(0x2E3138).into();
+        theme.sidebar_accent = rgb(0x2E3138).into();
+        theme.title_bar = rgb(0x191B20).into();
+        theme.title_bar_border = rgb(0x2E3138).into();
+        theme.border = rgb(0x2E3138).into();
+        theme.input = rgb(0x2E3138).into();
+        theme.muted = rgb(0x2A2D34).into();
+        theme.popover = rgb(0x24262D).into();
+        theme.secondary = rgb(0x2A2D34).into();
+        theme.secondary_hover = rgb(0x33373F).into();
+        theme.secondary_active = rgb(0x3A3E47).into();
+        theme.accent = rgb(0x2E3138).into();
     }
 }
 
