@@ -8,7 +8,7 @@ use gpui::{
     WindowOptions, actions, div, prelude::*, px, size,
 };
 use gpui_component::{
-    ActiveTheme as _, Root, Sizable as _, TitleBar,
+    ActiveTheme as _, Root, Sizable as _, TitleBar, WindowExt as _,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -213,7 +213,7 @@ impl WriterApp {
 
         let target = self.unique_path(&slugify(&title));
         if let Err(err) = fs::write(&target, content) {
-            self.save_error = Some(err.to_string());
+            self.save_error = Some(format!("Save failed: {err}"));
             cx.notify();
             return;
         }
@@ -287,6 +287,58 @@ impl WriterApp {
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.title_input
             .update(cx, |state, cx| state.focus(window, cx));
+        cx.notify();
+    }
+
+    fn confirm_delete_chapter(
+        &mut self,
+        path: PathBuf,
+        title: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let this = cx.entity();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let this = this.clone();
+            let path = path.clone();
+            alert
+                .title(SharedString::from(format!("Delete “{title}”?")))
+                .description("The chapter file will be permanently deleted.")
+                .confirm()
+                .on_ok(move |_, window, cx| {
+                    this.update(cx, |app, cx| app.delete_chapter(path.clone(), window, cx));
+                    true
+                })
+        });
+    }
+
+    fn delete_chapter(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if let Err(err) = fs::remove_file(&path) {
+            self.save_error = Some(format!("Delete failed: {err}"));
+            cx.notify();
+            return;
+        }
+        // Invalidate any pending autosave so it can't resurrect the file.
+        self.autosave_gen = self.autosave_gen.wrapping_add(1);
+        let was_current = self.current_path.as_ref() == Some(&path);
+        self.save_error = None;
+        self.rescan();
+        if was_current {
+            self.current_path = None;
+            self.saved_title = SharedString::default();
+            self.saved_body = SharedString::default();
+            if let Some(next) = self.chapters.first().map(|c| c.path.clone()) {
+                self.load(&next, window, cx);
+            } else {
+                self.title_input
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.editor
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.persist_state();
+            }
+        } else {
+            self.persist_state();
+        }
         cx.notify();
     }
 
@@ -401,10 +453,13 @@ impl WriterApp {
                     .children(visible.into_iter().enumerate().map(|(ix, chapter)| {
                         let active = Some(&chapter.path) == self.current_path.as_ref();
                         let path = chapter.path.clone();
+                        let delete_path = chapter.path.clone();
+                        let delete_title = chapter.title.clone();
                         div()
                             .id(ix)
-                            .px_2()
-                            .py_1p5()
+                            .pl_2()
+                            .pr_1()
+                            .py_1()
                             .rounded_md()
                             .text_sm()
                             .text_color(cx.theme().sidebar_foreground)
@@ -416,7 +471,27 @@ impl WriterApp {
                             .when(!active, |this| {
                                 this.hover(|this| this.bg(cx.theme().sidebar_accent.opacity(0.5)))
                             })
-                            .child(chapter.title.clone())
+                            .child(
+                                h_flex()
+                                    .justify_between()
+                                    .items_center()
+                                    .gap_1()
+                                    .child(div().flex_1().truncate().child(chapter.title.clone()))
+                                    .child(
+                                        Button::new(("delete-chapter", ix))
+                                            .label("×")
+                                            .ghost()
+                                            .xsmall()
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.confirm_delete_chapter(
+                                                    delete_path.clone(),
+                                                    delete_title.clone(),
+                                                    window,
+                                                    cx,
+                                                );
+                                            })),
+                                    ),
+                            )
                             .on_click(cx.listener(move |this, _, window, cx| {
                                 this.open_chapter(path.clone(), window, cx);
                             }))
@@ -427,7 +502,7 @@ impl WriterApp {
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
         let words = self.editor.read(cx).value().split_whitespace().count();
         let (status, is_error) = match (&self.save_error, self.is_dirty(cx)) {
-            (Some(err), _) => (format!("Save failed: {err}"), true),
+            (Some(err), _) => (err.clone(), true),
             (None, true) => ("Unsaved — autosaving…".to_string(), false),
             (None, false) => ("Saved".to_string(), false),
         };
@@ -487,7 +562,7 @@ impl WriterApp {
 }
 
 impl Render for WriterApp {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = self.focus_mode;
         let show_sidebar = !focus && !self.sidebar_collapsed;
         let chapter = self.title_input.read(cx).value();
@@ -508,6 +583,9 @@ impl Render for WriterApp {
                 ),
             )
             .child(self.render_body(show_sidebar, focus, cx))
+            // Dialogs opened via WindowExt render into this layer; without it
+            // open_alert_dialog() has nowhere to draw.
+            .children(Root::render_dialog_layer(window, cx))
     }
 }
 
