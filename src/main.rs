@@ -8,7 +8,7 @@ use gpui::{
     WindowOptions, actions, div, prelude::*, px, size,
 };
 use gpui_component::{
-    ActiveTheme as _, Root, Sizable as _,
+    ActiveTheme as _, Root, Sizable as _, TitleBar,
     button::{Button, ButtonVariants as _},
     h_flex,
     input::{Input, InputEvent, InputState},
@@ -96,8 +96,7 @@ impl WriterApp {
                 .searchable(true)
                 .placeholder("Start writing…")
         });
-        let search_input =
-            cx.new(|cx| InputState::new(window, cx).placeholder("Search chapters…"));
+        let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search chapters…"));
 
         // Edits: re-render (dirty indicator, word count) and arm the autosave timer.
         for input in [&title_input, &editor] {
@@ -128,7 +127,10 @@ impl WriterApp {
             save_error: None,
             focus_mode: state.focus_mode.unwrap_or(false),
             sidebar_collapsed: state.sidebar_collapsed.unwrap_or(false),
-            font_size: state.font_size.unwrap_or(DEFAULT_FONT_SIZE).clamp(10.0, 40.0),
+            font_size: state
+                .font_size
+                .unwrap_or(DEFAULT_FONT_SIZE)
+                .clamp(10.0, 40.0),
             autosave_gen: 0,
         };
         this.rescan();
@@ -199,7 +201,12 @@ impl WriterApp {
         let raw_title = self.title_input.read(cx).value();
         let title = {
             let trimmed = raw_title.trim();
-            if trimmed.is_empty() { "Untitled" } else { trimmed }.to_string()
+            if trimmed.is_empty() {
+                "Untitled"
+            } else {
+                trimmed
+            }
+            .to_string()
         };
         let body = self.editor.read(cx).value();
         let content = format!("# {}\n\n{}", title, body);
@@ -352,13 +359,11 @@ impl WriterApp {
                         h_flex()
                             .gap_1()
                             .items_center()
-                            .child(
-                                Button::new("new-chapter").label("New").small().on_click(
-                                    cx.listener(|this, _, window, cx| {
-                                        this.new_chapter(window, cx);
-                                    }),
-                                ),
-                            )
+                            .child(Button::new("new-chapter").label("New").small().on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.new_chapter(window, cx);
+                                }),
+                            ))
                             .child(
                                 Button::new("collapse-sidebar")
                                     .label("«")
@@ -446,19 +451,31 @@ impl WriterApp {
                     .gap_2()
                     .items_center()
                     .child(format!("{words} words"))
-                    .child(Button::new("font-down").label("A−").ghost().xsmall().on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.set_font_size(this.font_size - 2.0, cx);
-                        }),
-                    ))
-                    .child(Button::new("font-up").label("A+").ghost().xsmall().on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.set_font_size(this.font_size + 2.0, cx);
-                        }),
-                    ))
+                    .child(
+                        Button::new("font-down")
+                            .label("A−")
+                            .ghost()
+                            .xsmall()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_font_size(this.font_size - 2.0, cx);
+                            })),
+                    )
+                    .child(
+                        Button::new("font-up")
+                            .label("A+")
+                            .ghost()
+                            .xsmall()
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.set_font_size(this.font_size + 2.0, cx);
+                            })),
+                    )
                     .child(
                         Button::new("focus-mode")
-                            .label(if self.focus_mode { "Exit focus" } else { "Focus" })
+                            .label(if self.focus_mode {
+                                "Exit focus"
+                            } else {
+                                "Focus"
+                            })
                             .ghost()
                             .xsmall()
                             .on_click(cx.listener(|this, _, _, cx| {
@@ -473,10 +490,38 @@ impl Render for WriterApp {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let focus = self.focus_mode;
         let show_sidebar = !focus && !self.sidebar_collapsed;
-        h_flex()
+        let chapter = self.title_input.read(cx).value();
+        v_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .child(
+                TitleBar::new().child(
+                    div()
+                        .text_sm()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(if chapter.trim().is_empty() {
+                            SharedString::from("GPUI Writer")
+                        } else {
+                            format!("{} — GPUI Writer", chapter.trim()).into()
+                        }),
+                ),
+            )
+            .child(self.render_body(show_sidebar, focus, cx))
+    }
+}
+
+impl WriterApp {
+    fn render_body(
+        &mut self,
+        show_sidebar: bool,
+        focus: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+        h_flex()
+            .w_full()
+            .flex_1()
+            .min_h_0()
             .on_action(cx.listener(Self::on_save))
             .on_action(cx.listener(Self::on_new))
             .on_action(cx.listener(Self::on_toggle_focus))
@@ -545,11 +590,7 @@ impl Render for WriterApp {
                                     .line_height(px((self.font_size * 1.6).round())),
                             ),
                     )
-                    .child(
-                        div()
-                            .w_full()
-                            .child(self.render_status_bar(cx)),
-                    ),
+                    .child(div().w_full().child(self.render_status_bar(cx))),
             )
     }
 }
@@ -631,31 +672,34 @@ fn slugify(title: &str) -> String {
 }
 
 fn main() {
-    gpui_platform::application().run(|cx: &mut App| {
-        gpui_component::init(cx);
-        cx.bind_keys([
-            KeyBinding::new("ctrl-s", SaveChapter, None),
-            KeyBinding::new("ctrl-n", NewChapter, None),
-            KeyBinding::new("ctrl-shift-f", ToggleFocusMode, None),
-            KeyBinding::new("ctrl-b", ToggleSidebar, None),
-            KeyBinding::new("ctrl-=", FontSizeUp, None),
-            KeyBinding::new("ctrl--", FontSizeDown, None),
-            KeyBinding::new("ctrl-0", FontSizeReset, None),
-        ]);
-        cx.activate(true);
+    gpui_platform::application()
+        .with_assets(gpui_component_assets::Assets)
+        .run(|cx: &mut App| {
+            gpui_component::init(cx);
+            cx.bind_keys([
+                KeyBinding::new("ctrl-s", SaveChapter, None),
+                KeyBinding::new("ctrl-n", NewChapter, None),
+                KeyBinding::new("ctrl-shift-f", ToggleFocusMode, None),
+                KeyBinding::new("ctrl-b", ToggleSidebar, None),
+                KeyBinding::new("ctrl-=", FontSizeUp, None),
+                KeyBinding::new("ctrl--", FontSizeDown, None),
+                KeyBinding::new("ctrl-0", FontSizeReset, None),
+            ]);
+            cx.activate(true);
 
-        let bounds = Bounds::centered(None, size(px(1100.), px(750.)), cx);
-        cx.open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                ..Default::default()
-            },
-            |window, cx| {
-                window.set_window_title("GPUI Writer");
-                let view = cx.new(|cx| WriterApp::new(window, cx));
-                cx.new(|cx| Root::new(view, window, cx))
-            },
-        )
-        .expect("failed to open window");
-    });
+            let bounds = Bounds::centered(None, size(px(1100.), px(750.)), cx);
+            cx.open_window(
+                WindowOptions {
+                    window_bounds: Some(WindowBounds::Windowed(bounds)),
+                    titlebar: Some(TitleBar::title_bar_options()),
+                    ..Default::default()
+                },
+                |window, cx| {
+                    window.set_window_title("GPUI Writer");
+                    let view = cx.new(|cx| WriterApp::new(window, cx));
+                    cx.new(|cx| Root::new(view, window, cx))
+                },
+            )
+            .expect("failed to open window");
+        });
 }
