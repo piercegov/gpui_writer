@@ -30,6 +30,9 @@ actions!(
 );
 
 const AUTOSAVE_DELAY: Duration = Duration::from_millis(2500);
+/// Separates the chapter body from its notes inside the saved markdown.
+/// Deliberately more than a bare `---` so ordinary prose can't trigger it.
+const NOTES_MARKER: &str = "\n\n---\n\n## Notes\n\n";
 const DEFAULT_FONT_SIZE: f32 = 16.0;
 const FOCUS_MODE_WIDTH: f32 = 760.0;
 
@@ -41,6 +44,7 @@ struct PersistedState {
     focus_mode: Option<bool>,
     sidebar_collapsed: Option<bool>,
     dark_mode: Option<bool>,
+    notes_collapsed: Option<bool>,
 }
 
 impl PersistedState {
@@ -69,12 +73,15 @@ struct WriterApp {
     current_path: Option<PathBuf>,
     title_input: Entity<InputState>,
     editor: Entity<InputState>,
+    notes_input: Entity<InputState>,
     search_input: Entity<InputState>,
     saved_title: SharedString,
     saved_body: SharedString,
+    saved_notes: SharedString,
     save_error: Option<String>,
     focus_mode: bool,
     sidebar_collapsed: bool,
+    notes_collapsed: bool,
     dark_mode: bool,
     font_size: f32,
     autosave_gen: usize,
@@ -101,10 +108,16 @@ impl WriterApp {
                 .searchable(true)
                 .placeholder("Start writing…")
         });
+        let notes_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .multi_line(true)
+                .soft_wrap(true)
+                .placeholder("Notes about this chapter (kept out of the manuscript)…")
+        });
         let search_input = cx.new(|cx| InputState::new(window, cx).placeholder("Search chapters…"));
 
         // Edits: re-render (dirty indicator, word count) and arm the autosave timer.
-        for input in [&title_input, &editor] {
+        for input in [&title_input, &editor, &notes_input] {
             cx.subscribe_in(input, window, |this, _, event: &InputEvent, window, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.schedule_autosave(window, cx);
@@ -126,12 +139,15 @@ impl WriterApp {
             current_path: None,
             title_input,
             editor,
+            notes_input,
             search_input,
             saved_title: SharedString::default(),
             saved_body: SharedString::default(),
+            saved_notes: SharedString::default(),
             save_error: None,
             focus_mode: state.focus_mode.unwrap_or(false),
             sidebar_collapsed: state.sidebar_collapsed.unwrap_or(false),
+            notes_collapsed: state.notes_collapsed.unwrap_or(false),
             dark_mode: state.dark_mode.unwrap_or(false),
             font_size: state
                 .font_size
@@ -161,9 +177,14 @@ impl WriterApp {
                 let path = entry.path();
                 if path.extension().is_some_and(|ext| ext == "md") {
                     let content = fs::read_to_string(&path).unwrap_or_default();
-                    let (title, body) = parse_markdown(&content, &path);
+                    let (title, body, notes) = parse_markdown(&content, &path);
                     self.chapters.push(Chapter {
-                        search_text: format!("{}\n{}", title.to_lowercase(), body.to_lowercase()),
+                        search_text: format!(
+                            "{}\n{}\n{}",
+                            title.to_lowercase(),
+                            body.to_lowercase(),
+                            notes.to_lowercase()
+                        ),
                         title: title.into(),
                         path,
                     });
@@ -181,6 +202,7 @@ impl WriterApp {
             focus_mode: Some(self.focus_mode),
             sidebar_collapsed: Some(self.sidebar_collapsed),
             dark_mode: Some(self.dark_mode),
+            notes_collapsed: Some(self.notes_collapsed),
         };
         if let Ok(json) = serde_json::to_string_pretty(&state) {
             let _ = fs::write(PersistedState::path(&self.dir), json);
@@ -191,13 +213,16 @@ impl WriterApp {
         let Ok(content) = fs::read_to_string(path) else {
             return;
         };
-        let (title, body) = parse_markdown(&content, path);
+        let (title, body, notes) = parse_markdown(&content, path);
         self.title_input
             .update(cx, |state, cx| state.set_value(title.clone(), window, cx));
         self.editor
             .update(cx, |state, cx| state.set_value(body.clone(), window, cx));
+        self.notes_input
+            .update(cx, |state, cx| state.set_value(notes.clone(), window, cx));
         self.saved_title = title.into();
         self.saved_body = body.into();
+        self.saved_notes = notes.into();
         self.current_path = Some(path.clone());
         self.editor.update(cx, |state, cx| state.focus(window, cx));
         self.persist_state();
@@ -216,7 +241,12 @@ impl WriterApp {
             .to_string()
         };
         let body = self.editor.read(cx).value();
-        let content = format!("# {}\n\n{}", title, body);
+        let notes = self.notes_input.read(cx).value();
+        let mut content = format!("# {}\n\n{}", title, body);
+        if !notes.trim().is_empty() {
+            content.push_str(NOTES_MARKER);
+            content.push_str(&notes);
+        }
 
         let target = self.unique_path(&slugify(&title));
         if let Err(err) = fs::write(&target, content) {
@@ -233,6 +263,7 @@ impl WriterApp {
         self.current_path = Some(target);
         self.saved_title = raw_title;
         self.saved_body = body;
+        self.saved_notes = notes;
         self.save_error = None;
         self.rescan();
         self.persist_state();
@@ -249,7 +280,8 @@ impl WriterApp {
             cx.background_executor().timer(AUTOSAVE_DELAY).await;
             this.update_in(cx, |this, window, cx| {
                 let blank = this.title_input.read(cx).value().trim().is_empty()
-                    && this.editor.read(cx).value().trim().is_empty();
+                    && this.editor.read(cx).value().trim().is_empty()
+                    && this.notes_input.read(cx).value().trim().is_empty();
                 if this.autosave_gen == generation && this.is_dirty(cx) && !blank {
                     this.save(window, cx);
                 }
@@ -272,6 +304,7 @@ impl WriterApp {
     fn is_dirty(&self, cx: &App) -> bool {
         self.title_input.read(cx).value() != self.saved_title
             || self.editor.read(cx).value() != self.saved_body
+            || self.notes_input.read(cx).value() != self.saved_notes
     }
 
     fn open_chapter(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
@@ -288,9 +321,12 @@ impl WriterApp {
         self.current_path = None;
         self.saved_title = SharedString::default();
         self.saved_body = SharedString::default();
+        self.saved_notes = SharedString::default();
         self.title_input
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.editor
+            .update(cx, |state, cx| state.set_value("", window, cx));
+        self.notes_input
             .update(cx, |state, cx| state.set_value("", window, cx));
         self.title_input
             .update(cx, |state, cx| state.focus(window, cx));
@@ -334,12 +370,15 @@ impl WriterApp {
             self.current_path = None;
             self.saved_title = SharedString::default();
             self.saved_body = SharedString::default();
+            self.saved_notes = SharedString::default();
             if let Some(next) = self.chapters.first().map(|c| c.path.clone()) {
                 self.load(&next, window, cx);
             } else {
                 self.title_input
                     .update(cx, |state, cx| state.set_value("", window, cx));
                 self.editor
+                    .update(cx, |state, cx| state.set_value("", window, cx));
+                self.notes_input
                     .update(cx, |state, cx| state.set_value("", window, cx));
                 self.persist_state();
             }
@@ -373,6 +412,12 @@ impl WriterApp {
 
     fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
         self.sidebar_collapsed = !self.sidebar_collapsed;
+        self.persist_state();
+        cx.notify();
+    }
+
+    fn toggle_notes(&mut self, cx: &mut Context<Self>) {
+        self.notes_collapsed = !self.notes_collapsed;
         self.persist_state();
         cx.notify();
     }
@@ -511,6 +556,46 @@ impl WriterApp {
                             }))
                     })),
             )
+    }
+
+    /// The chapter-notes pane below the editor, split off by a dashed rule —
+    /// mirroring the `---` divider used in the saved markdown.
+    fn render_notes(&self, cx: &Context<Self>) -> impl IntoElement {
+        let collapsed = self.notes_collapsed;
+        let has_notes = !self.notes_input.read(cx).value().trim().is_empty();
+        let notes_size = (self.font_size * 0.9).round();
+        v_flex()
+            .w_full()
+            .flex_shrink_0()
+            .mt_2()
+            .border_t_1()
+            .border_dashed()
+            .border_color(cx.theme().border)
+            .child(
+                h_flex()
+                    .id("notes-header")
+                    .py_1()
+                    .gap_1()
+                    .items_center()
+                    .cursor_pointer()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(if collapsed { "▸" } else { "▾" })
+                    .child("Chapter notes")
+                    .when(collapsed && has_notes, |this| this.child("·").child("…"))
+                    .on_click(cx.listener(|this, _, _, cx| this.toggle_notes(cx))),
+            )
+            .when(!collapsed, |this| {
+                this.child(
+                    div().h(px(140.)).w_full().child(
+                        Input::new(&self.notes_input)
+                            .h_full()
+                            .appearance(false)
+                            .text_size(px(notes_size))
+                            .line_height(px((notes_size * 1.5).round())),
+                    ),
+                )
+            })
     }
 
     fn render_status_bar(&self, cx: &Context<Self>) -> impl IntoElement {
@@ -676,7 +761,7 @@ impl WriterApp {
                             ),
                     )
                     .child(
-                        div()
+                        v_flex()
                             .flex_1()
                             .px_8()
                             .pb_4()
@@ -684,12 +769,15 @@ impl WriterApp {
                             .min_h_0()
                             .when(focus, |this| this.max_w(px(FOCUS_MODE_WIDTH)))
                             .child(
-                                Input::new(&self.editor)
-                                    .h_full()
-                                    .appearance(false)
-                                    .text_size(px(self.font_size))
-                                    .line_height(px((self.font_size * 1.6).round())),
-                            ),
+                                div().flex_1().min_h_0().w_full().child(
+                                    Input::new(&self.editor)
+                                        .h_full()
+                                        .appearance(false)
+                                        .text_size(px(self.font_size))
+                                        .line_height(px((self.font_size * 1.6).round())),
+                                ),
+                            )
+                            .child(self.render_notes(cx)),
                     )
                     .child(div().w_full().child(self.render_status_bar(cx))),
             )
@@ -724,25 +812,44 @@ fn apply_theme_mode(dark: bool, window: &mut Window, cx: &mut App) {
     }
 }
 
-/// Split a markdown file into (title, body). The title is the leading `# ` heading
-/// if present, otherwise the file stem; the body is everything after it.
-fn parse_markdown(content: &str, path: &Path) -> (String, String) {
-    let mut lines = content.lines();
-    if let Some(first) = lines.next() {
-        if let Some(title) = first.strip_prefix("# ") {
-            let rest: Vec<&str> = lines.collect();
-            let skip = rest
-                .iter()
-                .take_while(|line| line.trim().is_empty())
-                .count();
-            return (title.trim().to_string(), rest[skip..].join("\n"));
+/// Split a markdown file into (title, body, notes). The title is the leading `# `
+/// heading if present, otherwise the file stem; the notes are everything after the
+/// last `NOTES_MARKER`; the body is everything in between. The notes split happens
+/// on the raw text (before the blank-line skip below the heading) so an empty body
+/// can't swallow the marker's newlines.
+fn parse_markdown(content: &str, path: &Path) -> (String, String, String) {
+    let content = if content.contains('\r') {
+        content.replace("\r\n", "\n")
+    } else {
+        content.to_string()
+    };
+    let (front, notes) = match content.rfind(NOTES_MARKER) {
+        Some(ix) => (
+            &content[..ix],
+            content[ix + NOTES_MARKER.len()..].to_string(),
+        ),
+        None => (content.as_str(), String::new()),
+    };
+    if let Some(after) = front.strip_prefix("# ") {
+        let (title, mut body) = after.split_once('\n').unwrap_or((after, ""));
+        // Skip the blank line(s) between the heading and the body.
+        while let Some(nl) = body.find('\n') {
+            if body[..nl].trim().is_empty() {
+                body = &body[nl + 1..];
+            } else {
+                break;
+            }
         }
+        if body.trim().is_empty() {
+            body = "";
+        }
+        return (title.trim().to_string(), body.to_string(), notes);
     }
     let title = path
         .file_stem()
         .map(|stem| stem.to_string_lossy().to_string())
         .unwrap_or_else(|| "Untitled".to_string());
-    (title, content.to_string())
+    (title, front.to_string(), notes)
 }
 
 /// Case-insensitive ordering that compares digit runs numerically, so
@@ -797,6 +904,41 @@ fn slugify(title: &str) -> String {
         "untitled".to_string()
     } else {
         slug
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn roundtrip(title: &str, body: &str, notes: &str) {
+        let mut content = format!("# {}\n\n{}", title, body);
+        if !notes.trim().is_empty() {
+            content.push_str(NOTES_MARKER);
+            content.push_str(notes);
+        }
+        let parsed = parse_markdown(&content, Path::new("x.md"));
+        assert_eq!(
+            parsed,
+            (title.to_string(), body.to_string(), notes.to_string())
+        );
+    }
+
+    #[test]
+    fn parse_roundtrips() {
+        roundtrip("Chapter 1", "Some prose.", "");
+        roundtrip("Chapter 1", "Some prose.", "a note");
+        roundtrip("Chapter 1", "prose with --- dashes\n\n---\n\nmore", "note");
+        roundtrip("Chapter 1", "body ends blank\n\n", "multi\n\nline note");
+        roundtrip("Chapter 1", "", "note on empty body");
+    }
+
+    #[test]
+    fn parse_without_heading_or_notes() {
+        assert_eq!(
+            parse_markdown("just text", Path::new("stem.md")),
+            ("stem".to_string(), "just text".to_string(), String::new())
+        );
     }
 }
 
