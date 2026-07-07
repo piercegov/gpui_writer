@@ -518,9 +518,13 @@ impl Render for WriterApp {
                             })
                             .child(
                                 div().flex_1().child(
+                                    // The input's built-in line height (1.25rem) and row height
+                                    // clip descenders at large text sizes; override both.
                                     Input::new(&self.title_input)
                                         .appearance(false)
                                         .text_size(px(28.))
+                                        .line_height(px(38.))
+                                        .min_h(px(46.))
                                         .font_weight(FontWeight::BOLD),
                                 ),
                             ),
@@ -537,7 +541,8 @@ impl Render for WriterApp {
                                 Input::new(&self.editor)
                                     .h_full()
                                     .appearance(false)
-                                    .text_size(px(self.font_size)),
+                                    .text_size(px(self.font_size))
+                                    .line_height(px((self.font_size * 1.6).round())),
                             ),
                     )
                     .child(
